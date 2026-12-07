@@ -54,7 +54,8 @@ model User {
 model Patient {
   id            String   @id @default(uuid())
   name          String
-  age           Int
+  // optional: the claims load carries patient names without ages
+  age           Int?
   url           String?
   fileName      String?
   hospitalUserId String?
@@ -98,10 +99,13 @@ enum DocumentType {
 
 model InsuranceRequest {
   id          String   @id @default(uuid())
-  refNumber   String   @unique 
+  refNumber   String   @unique
   patientId   String
+  // shown as "Remark" in the web app
   description String?
-  doctorName  String
+  // the client's own claim identifier; not unique, their data may repeat it
+  externalClaimNo String?
+  doctorName  String?
   isPreAuth   Boolean @default(false)
   insuranceCompany String
   tpaName     String
@@ -124,13 +128,43 @@ model InsuranceRequest {
   dateOfAdmission   DateTime?
   dateOfDischarge   DateTime?
   diagnosis         String?
-  provisionalAmount String?  
+  provisionalAmount String?
+  // settlement money added for the claims load. New money columns are Decimal so
+  // netAmount = grossAmount - tds can be computed; the String? columns above are
+  // left alone until their existing values are checked for castability.
+  discount      Decimal? @db.Decimal(12, 2)
+  coPay         Decimal? @db.Decimal(12, 2)
+  paidByInsured Decimal? @db.Decimal(12, 2)
+  grossAmount   Decimal? @db.Decimal(12, 2)
+  netAmount     Decimal? @db.Decimal(12, 2)
+  // set on rows written by the one-off claims loader: lets a bad load be rolled
+  // back wholesale and keeps backfilled claims out of dashboard percentages
+  importRunId String?
   enhancements Enhancement[]
   comments    Comment[]
   documents   Document[]
   queries     Query[]
+  billing     ClaimBilling?
   assignee     User?  @relation(fields: [assignedTo], references: [id])
   patient     Patient  @relation(fields: [patientId], references: [id])
+
+  @@index([externalClaimNo])
+  @@index([importRunId])
+}
+
+/// Larisha's own invoicing against a claim. Deliberately a separate model, not
+/// columns on InsuranceRequest: findOne returns the whole claim row with no
+/// field selection, so a column here would reach every hospital user's API
+/// response. Loaded only for ADMIN / SUPER_ADMIN.
+model ClaimBilling {
+  id                    String   @id @default(uuid())
+  insuranceRequestId    String   @unique
+  invoiceRaisedDate     DateTime?
+  invoiceReceivedAmount Decimal? @db.Decimal(12, 2)
+  invoiceSettleDate     DateTime?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  insuranceRequest      InsuranceRequest @relation(fields: [insuranceRequestId], references: [id], onDelete: Cascade)
 }
 
 enum ClaimStatus {
@@ -147,6 +181,10 @@ enum ClaimStatus {
   DISCHARGE_INITIATED
   DISCHARGE_SENT
   SETTLEMENT_INITIATED
+  // Larisha's own invoicing, after the claim itself is settled. Hidden from
+  // hospital users by maskStatusFor() until the client decides to expose it.
+  INVOICE_RAISED
+  INVOICE_SETTLED
 }
 
 model Enhancement {

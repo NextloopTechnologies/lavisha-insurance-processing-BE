@@ -8,7 +8,8 @@ import { DocumentResponseDto, MutateResponseInsuranceRequestDto } from './dto/mu
 import { FileService } from 'src/file/file.service';
 import { CommonService } from 'src/common/common.service';
 import { AddAssigneeInsuranceRequestDto } from './dto/assign-insurance-requests.dto';
-import { CLAIM_STATUS_LABELS } from 'src/common/constants/claim-status.constants';
+import { CLAIM_STATUS_LABELS, maskStatusForHospital } from 'src/common/constants/claim-status.constants';
+import { isAdminRole } from 'src/common/utils/access.utils';
 
 @Injectable()
 export class InsuranceRequestsService {
@@ -144,8 +145,10 @@ export class InsuranceRequestsService {
     take?: number;
     where?: Prisma.InsuranceRequestWhereInput;
     orderBy?: Prisma.InsuranceRequestOrderByWithRelationInput;
+    /** Caller's role; hospital-level callers never see the invoicing statuses. */
+    viewerRole?: Role;
   }): Promise<PaginatedResult<InsuranceRequest>> {
-    const { skip, take, where, orderBy } = params;
+    const { skip, take, where, orderBy, viewerRole } = params;
     const [total, rawData] = await this.prisma.$transaction([
       this.prisma.insuranceRequest.count({ where }),
       this.prisma.insuranceRequest.findMany({
@@ -166,8 +169,13 @@ export class InsuranceRequestsService {
       })
     ]);
 
+    const hideInvoicing = viewerRole !== undefined && !isAdminRole(viewerRole);
+
     const data = await Promise.all(
-      rawData.map(async (claim) => {
+      rawData.map(async (raw) => {
+        const claim = hideInvoicing
+          ? { ...raw, status: maskStatusForHospital(raw.status) }
+          : raw;
         if (claim.patient?.hospital) {
           const hospitalWithUrls = await this.addPresignedUrlsToHospital(claim.patient.hospital as any);
           return {
@@ -192,11 +200,16 @@ export class InsuranceRequestsService {
   }
 
   async findOne(
-    insuranceRequestWhereUniqueInput: Prisma.InsuranceRequestWhereUniqueInput
+    insuranceRequestWhereUniqueInput: Prisma.InsuranceRequestWhereUniqueInput,
+    /** Caller's role. Hospital-level callers get no billing and a masked status. */
+    viewerRole?: Role
   ): Promise<InsuranceRequest | null> {
+    const isLarisha = viewerRole === undefined || isAdminRole(viewerRole);
     const insuranceRequest = await this.prisma.insuranceRequest.findUniqueOrThrow({
       where: insuranceRequestWhereUniqueInput,
       include: {
+        // Larisha's own invoicing: never included for a hospital-level caller
+        billing: isLarisha,
         patient: {
           select: {
             id: true,
@@ -270,6 +283,9 @@ export class InsuranceRequestsService {
         (enhancement as any).queries = queries;
       }
     }
+
+    if (!isLarisha) insuranceRequest.status = maskStatusForHospital(insuranceRequest.status);
+
     return insuranceRequest;
   }
 

@@ -15,6 +15,8 @@ export const CLAIM_STATUS_LABELS: Record<ClaimStatus, string> = {
   DISCHARGED: 'Discharge Approved',
   SETTLEMENT_INITIATED: 'Settlement Initiated',
   SETTLED: 'Settled',
+  INVOICE_RAISED: 'Invoice Raised',
+  INVOICE_SETTLED: 'Invoice Settled',
 };
 
 // Dashboard grouping, following the requirement's end-to-end flow.
@@ -26,5 +28,37 @@ export const CLAIM_STAGES: { key: string; label: string; statuses: ClaimStatus[]
   { key: 'DISCHARGE', label: 'Discharge', statuses: [ClaimStatus.DISCHARGE_INITIATED, ClaimStatus.DISCHARGE_SENT, ClaimStatus.DISCHARGED] },
   { key: 'SETTLEMENT', label: 'Settlement', statuses: [ClaimStatus.SETTLEMENT_INITIATED] },
   { key: 'SETTLED', label: 'Settled', statuses: [ClaimStatus.SETTLED] },
+  { key: 'INVOICE', label: 'Invoicing', statuses: [ClaimStatus.INVOICE_RAISED, ClaimStatus.INVOICE_SETTLED] },
   { key: 'DRAFT', label: 'Draft', statuses: [ClaimStatus.DRAFT] },
 ];
+
+/**
+ * Larisha's invoicing runs after the claim itself is settled, and the client has
+ * not yet decided whether hospitals should see it. Until then a hospital sees
+ * these as the last status that concerns them, SETTLED.
+ *
+ * To expose invoicing to hospitals later, empty this map — nothing else changes.
+ */
+const HOSPITAL_STATUS_MASK: Partial<Record<ClaimStatus, ClaimStatus>> = {
+  [ClaimStatus.INVOICE_RAISED]: ClaimStatus.SETTLED,
+  [ClaimStatus.INVOICE_SETTLED]: ClaimStatus.SETTLED,
+};
+
+/** Statuses a hospital user must never be shown, as their masked equivalents. */
+export function maskStatusForHospital(status: ClaimStatus): ClaimStatus {
+  return HOSPITAL_STATUS_MASK[status] ?? status;
+}
+
+/**
+ * The real statuses behind a status a hospital was shown — the inverse of the
+ * mask. Filtering on SETTLED must also return the invoicing rows, or a
+ * hospital's own settled claims drop out of their list.
+ *
+ * Deliberately the full inverse rather than `[status, ...masked]`: asked for a
+ * status hospitals never see, this returns nothing. Otherwise a hand-written
+ * `?status=INVOICE_RAISED` would come back masked to SETTLED but still disclose,
+ * by which rows it returned, which claims Larisha has invoiced.
+ */
+export function expandStatusFilterForHospital(status: ClaimStatus): ClaimStatus[] {
+  return Object.values(ClaimStatus).filter((real) => maskStatusForHospital(real) === status);
+}
