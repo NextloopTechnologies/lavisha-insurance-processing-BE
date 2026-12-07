@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { CreateInsuranceRequestDto } from './dto/create-insurance-request.dto';
 import { UpdateInsuranceRequestDto } from './dto/update-insurance-request.dto';
 import { PrismaService } from 'src/prisma/prisma.service';
@@ -8,7 +8,11 @@ import { DocumentResponseDto, MutateResponseInsuranceRequestDto } from './dto/mu
 import { FileService } from 'src/file/file.service';
 import { CommonService } from 'src/common/common.service';
 import { AddAssigneeInsuranceRequestDto } from './dto/assign-insurance-requests.dto';
-import { CLAIM_STATUS_LABELS, maskStatusForHospital } from 'src/common/constants/claim-status.constants';
+import {
+  CLAIM_STATUS_LABELS,
+  isStatusHiddenFromHospital,
+  maskStatusForHospital,
+} from 'src/common/constants/claim-status.constants';
 import { isAdminRole } from 'src/common/utils/access.utils';
 
 @Injectable()
@@ -336,10 +340,12 @@ export class InsuranceRequestsService {
     data: UpdateInsuranceRequestDto,
     uploadedBy: string,
     userName: string,
-    hospitalScope?: string
+    hospitalScope?: string,
+    /** omitted means an internal caller, trusted with every status */
+    viewerRole?: Role
   }): Promise<MutateResponseInsuranceRequestDto> {
 
-    const { where, data, uploadedBy, userName, hospitalScope } = params;
+    const { where, data, uploadedBy, userName, hospitalScope, viewerRole } = params;
     const { patientId, assignedTo, documents, isBasicClaimUpdate, ...rest } = data;
     let updatedDocuments: DocumentResponseDto[] = []
     let createdDocuments: DocumentResponseDto[] = []
@@ -350,6 +356,18 @@ export class InsuranceRequestsService {
       select: { id: true, assignedTo: true, status: true, isPreAuth: true }
     })
     if (!claimExists) throw new BadRequestException('Invalid claim ID');
+
+    // Masking a status on the way out is not enough on its own: without this a
+    // hospital user could PATCH the claim into INVOICE_RAISED, moving it into
+    // Larisha's invoicing stage, and then be shown "Settled" for it.
+    if (
+      rest.status !== undefined &&
+      viewerRole !== undefined &&
+      !isAdminRole(viewerRole) &&
+      isStatusHiddenFromHospital(rest.status)
+    ) {
+      throw new ForbiddenException(`Not allowed to set status ${rest.status}`);
+    }
 
     if (isBasicClaimUpdate) {
       // if it is from basic claim edit without assignee

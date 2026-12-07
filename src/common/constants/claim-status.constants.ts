@@ -62,3 +62,15 @@ export function maskStatusForHospital(status: ClaimStatus): ClaimStatus {
 export function expandStatusFilterForHospital(status: ClaimStatus): ClaimStatus[] {
   return Object.values(ClaimStatus).filter((real) => maskStatusForHospital(real) === status);
 }
+
+/**
+ * Whether a hospital user is kept from seeing this status.
+ *
+ * The write path needs this as well as the read path: masking a status on the
+ * way out still leaves a hospital user free to PATCH a claim into it, moving it
+ * into Larisha's invoicing stage while being shown "Settled" for it. Both paths
+ * read the same mask, so a status added to HOSPITAL_STATUS_MASK closes on both.
+ */
+export function isStatusHiddenFromHospital(status: ClaimStatus): boolean {
+  return maskStatusForHospital(status) !== status;
+}

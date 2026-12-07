@@ -3,6 +3,7 @@ import {
   CLAIM_STAGES,
   CLAIM_STATUS_LABELS,
   expandStatusFilterForHospital,
+  isStatusHiddenFromHospital,
   maskStatusForHospital,
 } from './claim-status.constants';
 
@@ -71,6 +72,24 @@ describe('expandStatusFilterForHospital', () => {
       for (const real of expandStatusFilterForHospital(shown)) {
         expect(maskStatusForHospital(real)).toBe(shown);
       }
+    }
+  });
+});
+
+describe('isStatusHiddenFromHospital', () => {
+  it('is true for exactly the invoicing statuses', () => {
+    const hidden = Object.values(ClaimStatus).filter(isStatusHiddenFromHospital);
+    expect(hidden.sort()).toEqual([ClaimStatus.INVOICE_RAISED, ClaimStatus.INVOICE_SETTLED].sort());
+  });
+
+  /**
+   * The read path masks and the write path refuses off the same mask, so the
+   * two can never drift apart: whatever is hidden on a read is refused on a
+   * write.
+   */
+  it('agrees with the mask for every status', () => {
+    for (const status of Object.values(ClaimStatus)) {
+      expect(isStatusHiddenFromHospital(status)).toBe(maskStatusForHospital(status) !== status);
     }
   });
 });

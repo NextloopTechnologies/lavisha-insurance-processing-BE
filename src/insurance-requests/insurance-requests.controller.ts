@@ -142,7 +142,7 @@ export class InsuranceRequestsController {
     @Param('refNumber') refNumber: string, 
     @Body() updateInsuranceRequestDto: UpdateInsuranceRequestDto
   ): Promise<MutateResponseInsuranceRequestDto> {
-    const { userId, name: userName } = req.user
+    const { userId, name: userName, role } = req.user
     const hospitalScope = getHospitalScope(req.user)
 
     return this.insuranceRequestsService.update({
@@ -154,6 +154,7 @@ export class InsuranceRequestsController {
       uploadedBy: userId,
       userName,
       hospitalScope,
+      viewerRole: role,
     });
   }
 
