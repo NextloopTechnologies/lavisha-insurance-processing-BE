@@ -74,3 +74,14 @@ export function expandStatusFilterForHospital(status: ClaimStatus): ClaimStatus[
 export function isStatusHiddenFromHospital(status: ClaimStatus): boolean {
   return maskStatusForHospital(status) !== status;
 }
+
+/**
+ * Settled, and everything after it. A claim Larisha has invoiced is still a
+ * settled claim, so a count of settlements has to include the invoicing
+ * statuses or the total falls as invoices go out.
+ *
+ * Same set as the statuses a hospital is shown as SETTLED, which is not a
+ * coincidence: invoicing is exactly the part of the settled claim that comes
+ * after the hospital's involvement ends.
+ */
+export const SETTLED_OR_BEYOND: ClaimStatus[] = expandStatusFilterForHospital(ClaimStatus.SETTLED);
