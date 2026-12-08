@@ -38,13 +38,15 @@ export class MutateResponseInsuranceRequestDto {
     @IsString()
     doctorName: string
 
-    @ApiProperty({ example: 'RAKSHA_TPA'})
+    @ApiPropertyOptional({ example: 'RAKSHA_TPA', nullable: true })
+    @IsOptional()
     @IsString()
-    tpaName: string
+    tpaName?: string | null
 
-    @ApiProperty({ example: 'KOTAK'})
+    @ApiPropertyOptional({ example: 'KOTAK', nullable: true })
+    @IsOptional()
     @IsString()
-    insuranceCompany: string
+    insuranceCompany?: string | null
 
     @IsOptional()
     @IsArray()

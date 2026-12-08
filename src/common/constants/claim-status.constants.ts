@@ -17,6 +17,7 @@ export const CLAIM_STATUS_LABELS: Record<ClaimStatus, string> = {
   SETTLED: 'Settled',
   INVOICE_RAISED: 'Invoice Raised',
   INVOICE_SETTLED: 'Invoice Settled',
+  NOT_AVAILABLE: 'Not Available',
 };
 
 // Dashboard grouping, following the requirement's end-to-end flow.
@@ -30,6 +31,7 @@ export const CLAIM_STAGES: { key: string; label: string; statuses: ClaimStatus[]
   { key: 'SETTLED', label: 'Settled', statuses: [ClaimStatus.SETTLED] },
   { key: 'INVOICE', label: 'Invoicing', statuses: [ClaimStatus.INVOICE_RAISED, ClaimStatus.INVOICE_SETTLED] },
   { key: 'DRAFT', label: 'Draft', statuses: [ClaimStatus.DRAFT] },
+  { key: 'NOT_AVAILABLE', label: 'Not Available', statuses: [ClaimStatus.NOT_AVAILABLE] },
 ];
 
 /**

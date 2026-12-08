@@ -16,6 +16,11 @@ export class UpsertClaimBillingDto {
   @IsDateString()
   invoiceRaisedDate?: string;
 
+  @ApiPropertyOptional({ example: 20000, description: 'Amount invoiced, in INR' })
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  invoiceAmount?: number;
+
   @ApiPropertyOptional({ example: 18500.75, description: 'Amount received against the invoice, in INR' })
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })

@@ -48,13 +48,15 @@ export class CreateInsuranceRequestDto {
     @IsString()
     externalClaimNo?: string;
 
-    @ApiProperty({ example: 'RAKSHA_TPA' })
+    @ApiPropertyOptional({ example: 'RAKSHA_TPA', description: 'Optional: none where the insurer settles directly' })
+    @IsOptional()
     @IsString()
-    tpaName: string;
+    tpaName?: string;
 
-    @ApiProperty({ example: 'KOTAK' })
+    @ApiPropertyOptional({ example: 'KOTAK', description: 'Optional: historical claims often name no insurer' })
+    @IsOptional()
     @IsString()
-    insuranceCompany: string;
+    insuranceCompany?: string;
 
     @ApiProperty({ example: 'assigned-to-uuid' })
     @IsOptional()

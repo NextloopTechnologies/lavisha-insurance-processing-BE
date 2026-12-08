@@ -107,8 +107,10 @@ model InsuranceRequest {
   externalClaimNo String?
   doctorName  String?
   isPreAuth   Boolean @default(false)
-  insuranceCompany String
-  tpaName     String
+  // optional: most of the client's historical claims name no insurer
+  insuranceCompany String?
+  // optional: where the insurer settles directly there is no TPA
+  tpaName     String?
   assignedTo  String?
   status      ClaimStatus @default(PENDING)
   additionalNotes String?
@@ -160,6 +162,8 @@ model ClaimBilling {
   id                    String   @id @default(uuid())
   insuranceRequestId    String   @unique
   invoiceRaisedDate     DateTime?
+  // what Larisha invoiced; required before a claim can move to INVOICE_RAISED
+  invoiceAmount         Decimal? @db.Decimal(12, 2)
   invoiceReceivedAmount Decimal? @db.Decimal(12, 2)
   invoiceSettleDate     DateTime?
   createdAt             DateTime @default(now())
@@ -185,6 +189,9 @@ enum ClaimStatus {
   // hospital users by maskStatusFor() until the client decides to expose it.
   INVOICE_RAISED
   INVOICE_SETTLED
+  // status not known, payment not received: what the claims load gives a
+  // historical claim whose status could not be read from the client's sheet
+  NOT_AVAILABLE
 }
 
 model Enhancement {

@@ -44,6 +44,7 @@ export class ClaimBillingService {
 
     const values = {
       ...(data.invoiceRaisedDate !== undefined && { invoiceRaisedDate: new Date(data.invoiceRaisedDate) }),
+      ...(data.invoiceAmount !== undefined && { invoiceAmount: data.invoiceAmount }),
       ...(data.invoiceReceivedAmount !== undefined && { invoiceReceivedAmount: data.invoiceReceivedAmount }),
       ...(data.invoiceSettleDate !== undefined && { invoiceSettleDate: new Date(data.invoiceSettleDate) }),
     };
