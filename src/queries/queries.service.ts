@@ -23,6 +23,8 @@ export class QueriesService {
   ): Promise<MutateQueryResponseDto> {
     const { insuranceRequestId, enhancementId, documents, resolvedRemarks, isResolved, ...rest } = data;
     if(resolvedRemarks || isResolved) throw new BadRequestException("Resolved details can't be added on create!")
+    // refused up front, before anything is written or announced
+    if (!documents?.length) throw new BadRequestException('Add at least one document to the query')
 
     const claim = await this.prisma.insuranceRequest.findFirst({
       where: { id: insuranceRequestId, ...(hospitalScope && { patient: { hospitalUserId: hospitalScope } }) }
@@ -33,7 +35,10 @@ export class QueriesService {
       if (!enhancement) throw new BadRequestException('Invalid enhancement ID');
     }
     
-    const createdQuery = await this.prisma.query.create({ 
+    // The query and its documents are written together: a query whose documents
+    // fail to save must not be left behind with its "created" message already sent.
+    const { createdQuery, createdDocuments } = await this.prisma.$transaction(async (tx) => {
+    const createdQuery = await tx.query.create({ 
       data : { 
         ...rest, 
         insuranceRequest: { connect: { id: insuranceRequestId }},
@@ -55,22 +60,8 @@ export class QueriesService {
     });
 
     if(!createdQuery) throw new BadRequestException("Failed to create query!")
-    const patientHospitalId = createdQuery.insuranceRequest.patient.hospital.id
-    const refNumber = createdQuery.insuranceRequest.refNumber
 
-    // notify to assignee and hospital user
-    const notificationPayload = {
-        userId: uploadedBy,
-        insuranceRequestId,
-        message: `${userName} created ${enhancementId ? 'enhancement query' : 'query'} for claim ${refNumber}`
-    }
-
-    // chat history line; the other side of the claim is notified
-    await this.commonService.notifyClaimEvent({
-      ...notificationPayload
-    })
-
-    const createdDocuments = await this.prisma.document.createManyAndReturn({
+    const createdDocuments = await tx.document.createManyAndReturn({
       data: documents.map((document) => ({
         ...document,
         uploadedBy,
@@ -82,6 +73,16 @@ export class QueriesService {
     })
 
     if(!createdDocuments.length) throw new BadRequestException("Failed to create documents!")
+    return { createdQuery, createdDocuments }
+    });
+    const refNumber = createdQuery.insuranceRequest.refNumber
+
+    // notify to assignee and hospital user; chat history line, the other side of the claim is notified
+    await this.commonService.notifyClaimEvent({
+        userId: uploadedBy,
+        insuranceRequestId,
+        message: `${userName} created ${enhancementId ? 'enhancement query' : 'query'} for claim ${refNumber}`
+    })
 
     // notify and create comment for hospital and assignee
     const notifyAndHistoryPayload = {

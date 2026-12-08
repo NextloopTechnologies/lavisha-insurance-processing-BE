@@ -78,3 +78,19 @@ describe('DashboardService.statusBreakdown', () => {
     });
   });
 });
+
+describe('DashboardService.hospitalDashboard average settlement', () => {
+  it('counts a claim Larisha has invoiced, not only one still at Settled', async () => {
+    const findMany = jest.fn().mockResolvedValue([{ settlementAmount: '90', actualQuotedAmount: '100' }]);
+    const service = new DashboardService({
+      insuranceRequest: { count: jest.fn().mockResolvedValue(0), groupBy: jest.fn().mockResolvedValue([]), findMany },
+      patient: { count: jest.fn().mockResolvedValue(0) },
+    } as unknown as PrismaService);
+
+    const result = await service.hospitalDashboard('hospital-1', { fromDate: '2026-01-01', toDate: '2026-12-31' } as never);
+
+    const { status } = findMany.mock.calls[0][0].where;
+    expect(status.in).toEqual(expect.arrayContaining([ClaimStatus.SETTLED, ClaimStatus.INVOICE_RAISED, ClaimStatus.INVOICE_SETTLED]));
+    expect(result.averageSettlementPercentage).toBe('90.00');
+  });
+});

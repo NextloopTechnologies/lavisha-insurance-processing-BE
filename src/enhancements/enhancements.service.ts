@@ -6,6 +6,7 @@ import { Prisma } from '@prisma/client';
 import { UpdateEnhancementDto } from './dto/update-enhancements.dto';
 import { DocumentResponseDto } from 'src/insurance-requests/dto/mutate-response-insurance-requests.dto';
 import { CommonService } from 'src/common/common.service';
+import { CLAIM_STATUS_LABELS } from 'src/common/constants/claim-status.constants';
 
 @Injectable()
 export class EnhancementsService {
@@ -23,13 +24,18 @@ export class EnhancementsService {
     ): Promise<MutateEnhancementsResponseDto>{
         const { insuranceRequestId, documents, status, ...rest } = data;
         if(status) throw new BadRequestException("No status are allowed on create!")
+        // refused up front, before anything is written or announced
+        if (!documents?.length) throw new BadRequestException('Add at least one document to the enhancement')
 
         const claim = await this.prisma.insuranceRequest.findFirst({
             where: { id: insuranceRequestId, ...(hospitalScope && { patient: { hospitalUserId: hospitalScope } }) }
         });
         if (!claim) throw new BadRequestException('Invalid claim ID');
        
-        const createdEnhancement = await this.prisma.enhancement.create({ 
+        // The enhancement and its documents are written together: one whose documents
+        // fail to save must not be left behind with its "created" message already sent.
+        const { createdEnhancement, createdDocuments } = await this.prisma.$transaction(async (tx) => {
+        const createdEnhancement = await tx.enhancement.create({ 
             data : { 
                 ...rest, 
                 insuranceRequest: { connect: { id: insuranceRequestId }}
@@ -50,22 +56,8 @@ export class EnhancementsService {
         });
     
         if(!createdEnhancement) throw new BadRequestException("Failed to create enhancement!")
-        const patientHospitalId = createdEnhancement.insuranceRequest.patient.hospital.id
-        const refNumber = createdEnhancement.insuranceRequest.refNumber
 
-        // notify to assignee and hospital user
-        const notificationPayload = {
-            userId: uploadedBy,
-            insuranceRequestId,
-            message: `${userName} created enhancement for claim ${refNumber}`
-        }
-
-        // chat history line; the other side of the claim is notified
-        await this.commonService.notifyClaimEvent({
-          ...notificationPayload
-        })
-
-        const createdDocuments = await this.prisma.document.createManyAndReturn({
+        const createdDocuments = await tx.document.createManyAndReturn({
           data: documents.map((document) => ({
             ...document,
             uploadedBy,
@@ -76,6 +68,16 @@ export class EnhancementsService {
         })
     
         if(!createdDocuments.length) throw new BadRequestException("Failed to create documents!")
+        return { createdEnhancement, createdDocuments }
+        });
+        const refNumber = createdEnhancement.insuranceRequest.refNumber
+
+        // notify to assignee and hospital user; chat history line, the other side of the claim is notified
+        await this.commonService.notifyClaimEvent({
+            userId: uploadedBy,
+            insuranceRequestId,
+            message: `${userName} created enhancement for claim ${refNumber}`
+        })
 
         // notify and create comment for hospital and assignee
         const notifyAndHistoryPayload = {
@@ -158,7 +160,7 @@ export class EnhancementsService {
         }
 
         if(data.status && enhancementExists.status !== data.status){
-            const message = `${userName} updated status from ${enhancementExists.status} to ${data.status} for ${refNumber}'s enhancement.`
+            const message = `${userName} updated status from ${CLAIM_STATUS_LABELS[enhancementExists.status]} to ${CLAIM_STATUS_LABELS[data.status]} for ${refNumber}'s enhancement.`
             await this.commonService.notifyClaimEvent({
               ...notifyAndHistoryPayload,
               message

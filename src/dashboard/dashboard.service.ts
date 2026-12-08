@@ -221,7 +221,9 @@ export class DashboardService {
     const allSettlementAmounts = await this.prisma.insuranceRequest.findMany({
       where: {
         ...claimWhere,
-        status: ClaimStatus.SETTLED,
+        // an invoiced claim is still settled for the hospital: without this, a
+        // claim drops out of their average the moment Larisha raises an invoice
+        status: { in: SETTLED_OR_BEYOND },
         settlementAmount: { not: null },
         actualQuotedAmount: { not: null },
       },
@@ -250,9 +252,9 @@ export class DashboardService {
       averageSettlementPercentage,
       totalClaims,
       ...breakdown,
-      claimsByTPA: claimsByTPA.map((t) => ({ name: t.tpaName, count: t._count._all })),
+      claimsByTPA: claimsByTPA.map((t) => ({ name: t.tpaName ?? 'Not specified', count: t._count._all })),
       claimsByInsuranceCompany: claimsByInsurance.map((i) => ({
-        name: i.insuranceCompany,
+        name: i.insuranceCompany ?? 'Not specified',
         count: i._count._all,
       })),
     };
