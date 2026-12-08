@@ -12,6 +12,7 @@ import { AddAssigneeInsuranceRequestDto } from './dto/assign-insurance-requests.
 import { Permissions } from 'src/auth/permissions/permissions.decorator';
 import { Permission } from 'src/auth/permissions/permissions.enum';
 import { getHospitalScope, RequestUser } from 'src/common/utils/access.utils';
+import { expandStatusFilterForHospital } from 'src/common/constants/claim-status.constants';
 
 @Controller('claims')
 @ApiTags('Claims')
@@ -67,7 +68,16 @@ export class InsuranceRequestsController {
     if (tpaName) where.tpaName = { contains: tpaName, mode: 'insensitive' };
     if (assigneeName) where.assignee = { name: { contains: assigneeName, mode: 'insensitive' }};
     // if (patientName) where.patient = { name: { contains: patientName, mode: 'insensitive' }};
-    if (status  && status.length > 0) where.status = { in: status };
+    // A hospital sees the invoicing statuses as SETTLED, so filtering on SETTLED
+    // has to match those rows too or their own claims drop out of the list.
+    if (status  && status.length > 0) {
+      const isHospitalView = ![Role.SUPER_ADMIN, Role.ADMIN].includes(role);
+      where.status = {
+        in: isHospitalView
+          ? [...new Set(status.flatMap(expandStatusFilterForHospital))]
+          : status
+      };
+    }
     if (createdFrom || createdTo) {
       where.createdAt = {
         ...(createdFrom && { gte: new Date(createdFrom) }),
@@ -77,7 +87,7 @@ export class InsuranceRequestsController {
 
     const orderBy = sortBy ? { [sortBy]: sortOrder } : undefined;
 
-    return this.insuranceRequestsService.findAll({ skip, take, where, orderBy });
+    return this.insuranceRequestsService.findAll({ skip, take, where, orderBy, viewerRole: role });
   }
   
 
@@ -99,7 +109,7 @@ export class InsuranceRequestsController {
     return this.insuranceRequestsService.findOne({
       refNumber,
       ...(![Role.SUPER_ADMIN, Role.ADMIN].includes(role) ? { patient: { hospitalUserId }} : undefined )
-    })
+    }, role)
   }
 
   @Patch('assign/:refNumber')
@@ -132,7 +142,7 @@ export class InsuranceRequestsController {
     @Param('refNumber') refNumber: string, 
     @Body() updateInsuranceRequestDto: UpdateInsuranceRequestDto
   ): Promise<MutateResponseInsuranceRequestDto> {
-    const { userId, name: userName } = req.user
+    const { userId, name: userName, role } = req.user
     const hospitalScope = getHospitalScope(req.user)
 
     return this.insuranceRequestsService.update({
@@ -144,6 +154,7 @@ export class InsuranceRequestsController {
       uploadedBy: userId,
       userName,
       hospitalScope,
+      viewerRole: role,
     });
   }
 

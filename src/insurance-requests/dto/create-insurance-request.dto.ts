@@ -1,7 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import { ClaimStatus, DocumentType } from "@prisma/client";
 import { Transform, Type } from "class-transformer";
-import { IsArray, IsBoolean, IsDateString, IsEnum, IsOptional, IsString, ValidateNested } from "class-validator";
+import { IsArray, IsBoolean, IsDateString, IsEnum, IsNumber, IsOptional, IsString, ValidateNested } from "class-validator";
 
 class CreateDocumentInput {
     @ApiPropertyOptional({ example: 'doc-uuid' })
@@ -38,17 +38,25 @@ export class CreateInsuranceRequestDto {
     @IsBoolean()
     isPreAuth?: boolean;
 
-    @ApiProperty({ example: 'Dr. John Smith' })
+    @ApiPropertyOptional({ example: 'Dr. John Smith' })
+    @IsOptional()
     @IsString()
-    doctorName: string;
+    doctorName?: string;
 
-    @ApiProperty({ example: 'RAKSHA_TPA' })
+    @ApiPropertyOptional({ example: 'EXT-2024-5512', description: "The client's own claim identifier; searchable, not unique" })
+    @IsOptional()
     @IsString()
-    tpaName: string;
+    externalClaimNo?: string;
 
-    @ApiProperty({ example: 'KOTAK' })
+    @ApiPropertyOptional({ example: 'RAKSHA_TPA', description: 'Optional: none where the insurer settles directly' })
+    @IsOptional()
     @IsString()
-    insuranceCompany: string;
+    tpaName?: string;
+
+    @ApiPropertyOptional({ example: 'KOTAK', description: 'Optional: historical claims often name no insurer' })
+    @IsOptional()
+    @IsString()
+    insuranceCompany?: string;
 
     @ApiProperty({ example: 'assigned-to-uuid' })
     @IsOptional()
@@ -147,6 +155,34 @@ export class CreateInsuranceRequestDto {
     @IsOptional()
     @IsString()
     provisionalAmount?: string;
+
+    // Settlement money added for the claims load. Unlike the String? amounts
+    // above these are Decimal(12,2) columns, so send JSON numbers, not strings:
+    // the global ValidationPipe does not coerce (no `transform: true`).
+    @ApiPropertyOptional({ example: 2500.5, description: 'Discount, in INR' })
+    @IsOptional()
+    @IsNumber({ maxDecimalPlaces: 2 })
+    discount?: number;
+
+    @ApiPropertyOptional({ example: 1000, description: 'Co-pay borne by the patient, in INR' })
+    @IsOptional()
+    @IsNumber({ maxDecimalPlaces: 2 })
+    coPay?: number;
+
+    @ApiPropertyOptional({ example: 5000, description: 'Amount paid by the insured, in INR' })
+    @IsOptional()
+    @IsNumber({ maxDecimalPlaces: 2 })
+    paidByInsured?: number;
+
+    @ApiPropertyOptional({ example: 80000, description: 'Gross amount, in INR' })
+    @IsOptional()
+    @IsNumber({ maxDecimalPlaces: 2 })
+    grossAmount?: number;
+
+    @ApiPropertyOptional({ example: 72000, description: 'Net amount (gross less TDS), in INR' })
+    @IsOptional()
+    @IsNumber({ maxDecimalPlaces: 2 })
+    netAmount?: number;
 
     @ApiPropertyOptional({
         example: true,

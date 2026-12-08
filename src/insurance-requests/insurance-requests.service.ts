@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { CreateInsuranceRequestDto } from './dto/create-insurance-request.dto';
 import { UpdateInsuranceRequestDto } from './dto/update-insurance-request.dto';
 import { PrismaService } from 'src/prisma/prisma.service';
@@ -8,6 +8,12 @@ import { DocumentResponseDto, MutateResponseInsuranceRequestDto } from './dto/mu
 import { FileService } from 'src/file/file.service';
 import { CommonService } from 'src/common/common.service';
 import { AddAssigneeInsuranceRequestDto } from './dto/assign-insurance-requests.dto';
+import {
+  CLAIM_STATUS_LABELS,
+  isStatusHiddenFromHospital,
+  maskStatusForHospital,
+} from 'src/common/constants/claim-status.constants';
+import { isAdminRole } from 'src/common/utils/access.utils';
 
 @Injectable()
 export class InsuranceRequestsService {
@@ -18,15 +24,18 @@ export class InsuranceRequestsService {
     private readonly commonService: CommonService
   ) { }
 
+  /**
+   * The next CLM- number: one past the highest number in use. Not "the newest
+   * claim's number + 1": claims loaded from the client's history are dated at
+   * their admission, so the newest claim by createdAt need not hold the highest
+   * number, and the next claim created would collide with a loaded one.
+   */
   private async generateClaimRefNumber(): Promise<string> {
-    const lastClaim = await this.prisma.insuranceRequest.findFirst({
-      orderBy: { createdAt: 'desc' },
-      select: { refNumber: true },
-      where: { refNumber: { startsWith: 'CLM-' } },
-    });
-    const lastNumber = lastClaim?.refNumber?.split('-')[1];
-    const next = lastNumber ? parseInt(lastNumber) + 1 : 1;
-    return `CLM-${String(next).padStart(5, '0')}`;
+    const [{ max }] = await this.prisma.$queryRaw<{ max: number | null }[]>`
+      SELECT MAX(CAST(SUBSTRING("refNumber" FROM 5) AS INTEGER)) AS max
+      FROM "InsuranceRequest"
+      WHERE "refNumber" ~ '^CLM-[0-9]+$'`;
+    return `CLM-${String((max ?? 0) + 1).padStart(5, '0')}`;
   }
 
   private async addPresignedUrlsToHospital(hospital: { id: string; name: string; rateListFileNames: string[] }) {
@@ -49,6 +58,9 @@ export class InsuranceRequestsService {
   ): Promise<MutateResponseInsuranceRequestDto> {
     const { patientId, assignedTo, documents, ...rest } = data;
 
+    // refused up front, before a claim number is taken or anything written
+    if (!documents?.length) throw new BadRequestException('Add at least one document to the claim');
+
     // notification to superadmin or default larisha admin  along with activity
     const isSuperAdminExists = await this.prisma.user.findFirst({
       where: { role: Role.SUPER_ADMIN },
@@ -63,20 +75,39 @@ export class InsuranceRequestsService {
 
     const refNumber = await this.generateClaimRefNumber();
     const isSettlement = rest.status === "SETTLED";
-    const createdClaim = await this.prisma.insuranceRequest.create({
-      data: {
-        ...rest,
-        // ...(assignedTo && { user: { connect: { id: assignedTo } } }),
-        patient: { connect: { id: patientId } },
-        refNumber,
-        ...(isSettlement && {
-          settlementDate: new Date(),
-          updatedSettlementDate: new Date()
-        })
-      },
-      include: {
-        patient: { select: { id: true, name: true, hospital: { select: { id: true } } } }
-      }
+
+    // The claim and its documents are written together: a claim whose documents
+    // fail to save must not be left behind (it used to be, with its "created"
+    // notifications already sent). Notifications go out only once both exist.
+    const { createdClaim, createdDocuments } = await this.prisma.$transaction(async (tx) => {
+      const createdClaim = await tx.insuranceRequest.create({
+        data: {
+          ...rest,
+          // ...(assignedTo && { user: { connect: { id: assignedTo } } }),
+          patient: { connect: { id: patientId } },
+          refNumber,
+          ...(isSettlement && {
+            settlementDate: new Date(),
+            updatedSettlementDate: new Date()
+          })
+        },
+        include: {
+          patient: { select: { id: true, name: true, hospital: { select: { id: true } } } }
+        }
+      });
+
+      const createdDocuments = await tx.document.createManyAndReturn({
+        data: documents.map((document) => ({
+          ...document,
+          uploadedBy,
+          insuranceRequestId: createdClaim.id,
+          remark: document.remark ? document.remark : undefined
+        })),
+        select: { id: true, insuranceRequestId: true, fileName: true, type: true }
+      })
+
+      if (!createdDocuments.length) throw new BadRequestException("Failed to create documents!")
+      return { createdClaim, createdDocuments }
     });
 
     if (!createdClaim) throw new BadRequestException("Failed to create claim!")
@@ -90,39 +121,20 @@ export class InsuranceRequestsService {
     }
 
     // also written to the claim's chat history
-    await Promise.all([
-      await this.commonService.logInsuranceRequestChange({
-        ...notificationPayload,
-        notifiedTo: uploadedBy,
-        hospitalId: patientHospitalId,
-      }),
-      await this.commonService.logInsuranceRequestNotification({
-        ...notificationPayload,
-        notifiedTo: isSuperAdminExists.id
-      })
-    ])
+    await this.commonService.notifyClaimEvent({
+      ...notificationPayload,
+      includeSuperAdmins: true
+    })
 
     if (createdClaim.isPreAuth) {
-      await this.commonService.logInsuranceRequestChange({
+      await this.commonService.notifyClaimEvent({
         userId: uploadedBy,
         insuranceRequestId: createdClaim.id,
         message: `${userName} marked pre-auth as done for ${refNumber}`,
-        notifiedTo: isSuperAdminExists.id,
-        hospitalId: patientHospitalId,
+        includeSuperAdmins: true,
       })
     }
 
-    const createdDocuments = await this.prisma.document.createManyAndReturn({
-      data: documents.map((document) => ({
-        ...document,
-        uploadedBy,
-        insuranceRequestId: createdClaim.id,
-        remark: document.remark ? document.remark : undefined
-      })),
-      select: { id: true, insuranceRequestId: true, fileName: true, type: true }
-    })
-
-    if (!createdDocuments.length) throw new BadRequestException("Failed to create documents!")
 
     // notify and create comment for hospital and superadmin
     const notifyAndHistoryPayload = {
@@ -131,17 +143,10 @@ export class InsuranceRequestsService {
       message: `${userName} uploaded ${createdDocuments.length} document(s) for ${refNumber}`,
     }
 
-    await Promise.all([
-      await this.commonService.logInsuranceRequestChange({
-        ...notifyAndHistoryPayload,
-        notifiedTo: uploadedBy,
-        hospitalId: patientHospitalId,
-      }),
-      await this.commonService.logInsuranceRequestNotification({
-        ...notifyAndHistoryPayload,
-        notifiedTo: isSuperAdminExists.id
-      })
-    ])
+    await this.commonService.notifyClaimEvent({
+      ...notifyAndHistoryPayload,
+      includeSuperAdmins: true
+    })
 
     return {
       id: createdClaim.id,
@@ -158,8 +163,10 @@ export class InsuranceRequestsService {
     take?: number;
     where?: Prisma.InsuranceRequestWhereInput;
     orderBy?: Prisma.InsuranceRequestOrderByWithRelationInput;
+    /** Caller's role; hospital-level callers never see the invoicing statuses. */
+    viewerRole?: Role;
   }): Promise<PaginatedResult<InsuranceRequest>> {
-    const { skip, take, where, orderBy } = params;
+    const { skip, take, where, orderBy, viewerRole } = params;
     const [total, rawData] = await this.prisma.$transaction([
       this.prisma.insuranceRequest.count({ where }),
       this.prisma.insuranceRequest.findMany({
@@ -180,8 +187,13 @@ export class InsuranceRequestsService {
       })
     ]);
 
+    const hideInvoicing = viewerRole !== undefined && !isAdminRole(viewerRole);
+
     const data = await Promise.all(
-      rawData.map(async (claim) => {
+      rawData.map(async (raw) => {
+        const claim = hideInvoicing
+          ? { ...raw, status: maskStatusForHospital(raw.status) }
+          : raw;
         if (claim.patient?.hospital) {
           const hospitalWithUrls = await this.addPresignedUrlsToHospital(claim.patient.hospital as any);
           return {
@@ -206,11 +218,16 @@ export class InsuranceRequestsService {
   }
 
   async findOne(
-    insuranceRequestWhereUniqueInput: Prisma.InsuranceRequestWhereUniqueInput
+    insuranceRequestWhereUniqueInput: Prisma.InsuranceRequestWhereUniqueInput,
+    /** Caller's role. Hospital-level callers get no billing and a masked status. */
+    viewerRole?: Role
   ): Promise<InsuranceRequest | null> {
+    const isLarisha = viewerRole === undefined || isAdminRole(viewerRole);
     const insuranceRequest = await this.prisma.insuranceRequest.findUniqueOrThrow({
       where: insuranceRequestWhereUniqueInput,
       include: {
+        // Larisha's own invoicing: never included for a hospital-level caller
+        billing: isLarisha,
         patient: {
           select: {
             id: true,
@@ -284,6 +301,9 @@ export class InsuranceRequestsService {
         (enhancement as any).queries = queries;
       }
     }
+
+    if (!isLarisha) insuranceRequest.status = maskStatusForHospital(insuranceRequest.status);
+
     return insuranceRequest;
   }
 
@@ -315,18 +335,11 @@ export class InsuranceRequestsService {
         message: `${userName} has assigned ${result.refNumber} to ${result.assignee.name}.`
       }
 
-      // chat history line + hospital notification, then the assignee's notification
-      await Promise.all([
-        await this.commonService.logInsuranceRequestChange({
-          ...notificationPayload,
-          notifiedTo: result.patient.hospitalUserId,
-          hospitalId: result.patient.hospitalUserId
-        }),
-        await this.commonService.logInsuranceRequestNotification({
-          ...notificationPayload,
-          notifiedTo: assigneeId
-        })
-      ])
+      // chat history line; the other side of the claim is notified
+      await this.commonService.notifyClaimEvent({
+        ...notificationPayload,
+        alsoNotify: [assigneeId]
+      })
     }
     const { id, refNumber, assignedTo } = result
     return {
@@ -341,10 +354,12 @@ export class InsuranceRequestsService {
     data: UpdateInsuranceRequestDto,
     uploadedBy: string,
     userName: string,
-    hospitalScope?: string
+    hospitalScope?: string,
+    /** omitted means an internal caller, trusted with every status */
+    viewerRole?: Role
   }): Promise<MutateResponseInsuranceRequestDto> {
 
-    const { where, data, uploadedBy, userName, hospitalScope } = params;
+    const { where, data, uploadedBy, userName, hospitalScope, viewerRole } = params;
     const { patientId, assignedTo, documents, isBasicClaimUpdate, ...rest } = data;
     let updatedDocuments: DocumentResponseDto[] = []
     let createdDocuments: DocumentResponseDto[] = []
@@ -352,9 +367,42 @@ export class InsuranceRequestsService {
 
     const claimExists = await this.prisma.insuranceRequest.findUnique({
       where,
-      select: { id: true, assignedTo: true, status: true, isPreAuth: true }
+      select: { id: true, assignedTo: true, status: true, isPreAuth: true, settlementDate: true }
     })
     if (!claimExists) throw new BadRequestException('Invalid claim ID');
+
+    // Masking a status on the way out is not enough on its own: without this a
+    // hospital user could PATCH the claim into INVOICE_RAISED, moving it into
+    // Larisha's invoicing stage, and then be shown "Settled" for it.
+    if (
+      rest.status !== undefined &&
+      viewerRole !== undefined &&
+      !isAdminRole(viewerRole) &&
+      isStatusHiddenFromHospital(rest.status)
+    ) {
+      throw new ForbiddenException(`Not allowed to set status ${rest.status}`);
+    }
+
+    // The settlement popup always sends status SETTLED. On a claim already in
+    // Larisha's invoicing that is a re-save of the settlement details, not a
+    // move back: without this, a hospital editing what it is shown as a settled
+    // claim would silently pull it out of Larisha's invoicing.
+    if (rest.status === ClaimStatus.SETTLED && isStatusHiddenFromHospital(claimExists.status)) {
+      delete rest.status;
+    }
+
+    // An invoice is raised for an amount: the web app asks for it in a popup and
+    // saves it to the billing record before moving the status, and this keeps
+    // any other caller from raising one without it.
+    if (rest.status === ClaimStatus.INVOICE_RAISED && claimExists.status !== ClaimStatus.INVOICE_RAISED) {
+      const billing = await this.prisma.claimBilling.findUnique({
+        where: { insuranceRequestId: claimExists.id },
+        select: { invoiceAmount: true },
+      });
+      if (billing?.invoiceAmount == null) {
+        throw new BadRequestException('Enter the invoice amount before raising the invoice');
+      }
+    }
 
     if (isBasicClaimUpdate) {
       // if it is from basic claim edit without assignee
@@ -380,17 +428,13 @@ export class InsuranceRequestsService {
     let settlementData: any = {};
 
     if (rest?.status === "SETTLED") {
-      if (!rest?.settlementDate) {
-        settlementData = {
-          settlementDate: new Date(),
-          updatedSettlementDate: new Date()
-        };
-      } else {
-
-        settlementData = {
-          updatedSettlementDate: new Date()
-        };
-      }
+      // The settlement date is when the claim was first settled (for a loaded
+      // claim, the payment date from the client's sheet). Re-saving the
+      // settlement popup, which sends no date, must not move it to today.
+      settlementData = {
+        ...(!rest?.settlementDate && !claimExists.settlementDate && { settlementDate: new Date() }),
+        updatedSettlementDate: new Date()
+      };
     }
 
     const updatedClaim = await this.prisma.insuranceRequest.update({
@@ -422,38 +466,29 @@ export class InsuranceRequestsService {
       insuranceRequestId: updatedClaim.id
     }
 
-    if (data.status && claimExists.status !== data.status) {
-      const message = `${userName} updated status from ${claimExists.status} to ${data.status} for ${updatedClaim.refNumber}`
-      await Promise.all([
-        await this.commonService.logInsuranceRequestChange({
+    // rest.status, not data.status: a SETTLED re-save on an invoiced claim was
+    // dropped above and is not a status change
+    if (rest.status && claimExists.status !== rest.status) {
+      const message = `${userName} updated status from ${CLAIM_STATUS_LABELS[claimExists.status]} to ${CLAIM_STATUS_LABELS[rest.status]} for ${updatedClaim.refNumber}`
+      // A move into or within Larisha's invoicing goes to the activity log only.
+      // notifyClaimEvent would post it to the claim's chat and notify the
+      // hospital, announcing the very statuses they are shown as "Settled".
+      if (isStatusHiddenFromHospital(rest.status) || isStatusHiddenFromHospital(claimExists.status)) {
+        await this.commonService.logActivity(uploadedBy, message, 'InsuranceRequest', updatedClaim.id)
+      } else {
+        await this.commonService.notifyClaimEvent({
           ...notifyAndHistoryPayload,
-          notifiedTo: assigneeId,
-          hospitalId: patientHospitalId,
-          message
-        }),
-        await this.commonService.logInsuranceRequestNotification({
-          ...notifyAndHistoryPayload,
-          notifiedTo: patientHospitalId,
           message
         })
-      ])
+      }
     }
 
     if (data.isPreAuth !== undefined && data.isPreAuth !== claimExists.isPreAuth) {
       const message = `${userName} marked pre-auth as ${data.isPreAuth ? 'done' : 'not done'} for ${updatedClaim.refNumber}`
-      await Promise.all([
-        await this.commonService.logInsuranceRequestChange({
-          ...notifyAndHistoryPayload,
-          notifiedTo: assigneeId,
-          hospitalId: patientHospitalId,
-          message
-        }),
-        await this.commonService.logInsuranceRequestNotification({
-          ...notifyAndHistoryPayload,
-          notifiedTo: patientHospitalId,
-          message
-        })
-      ])
+      await this.commonService.notifyClaimEvent({
+        ...notifyAndHistoryPayload,
+        message
+      })
     }
 
     if (documents?.length) {
@@ -473,19 +508,10 @@ export class InsuranceRequestsService {
 
         if (!createdDocuments.length) throw new BadRequestException("Failed to create documents!")
         const message = `${userName} added ${createdDocuments.length} document(s) for ${updatedClaim.refNumber}`
-        await Promise.all([
-          await this.commonService.logInsuranceRequestChange({
-            ...notifyAndHistoryPayload,
-            notifiedTo: assigneeId,
-            hospitalId: patientHospitalId,
-            message
-          }),
-          await this.commonService.logInsuranceRequestNotification({
-            ...notifyAndHistoryPayload,
-            notifiedTo: patientHospitalId,
-            message
-          })
-        ])
+        await this.commonService.notifyClaimEvent({
+          ...notifyAndHistoryPayload,
+          message
+        })
       }
 
       if (existingDocs?.length) {
@@ -511,19 +537,10 @@ export class InsuranceRequestsService {
         if (!updatedDocuments.length) throw new BadRequestException("Failed to update documents!")
 
         const message = `${userName} modified ${updatedDocuments.length} document(s) for ${updatedClaim.refNumber}`
-        await Promise.all([
-          await this.commonService.logInsuranceRequestChange({
-            ...notifyAndHistoryPayload,
-            notifiedTo: assigneeId,
-            hospitalId: patientHospitalId,
-            message
-          }),
-          await this.commonService.logInsuranceRequestNotification({
-            ...notifyAndHistoryPayload,
-            notifiedTo: patientHospitalId,
-            message
-          })
-        ])
+        await this.commonService.notifyClaimEvent({
+          ...notifyAndHistoryPayload,
+          message
+        })
       }
     }
 

@@ -23,6 +23,8 @@ export class QueriesService {
   ): Promise<MutateQueryResponseDto> {
     const { insuranceRequestId, enhancementId, documents, resolvedRemarks, isResolved, ...rest } = data;
     if(resolvedRemarks || isResolved) throw new BadRequestException("Resolved details can't be added on create!")
+    // refused up front, before anything is written or announced
+    if (!documents?.length) throw new BadRequestException('Add at least one document to the query')
 
     const claim = await this.prisma.insuranceRequest.findFirst({
       where: { id: insuranceRequestId, ...(hospitalScope && { patient: { hospitalUserId: hospitalScope } }) }
@@ -33,7 +35,10 @@ export class QueriesService {
       if (!enhancement) throw new BadRequestException('Invalid enhancement ID');
     }
     
-    const createdQuery = await this.prisma.query.create({ 
+    // The query and its documents are written together: a query whose documents
+    // fail to save must not be left behind with its "created" message already sent.
+    const { createdQuery, createdDocuments } = await this.prisma.$transaction(async (tx) => {
+    const createdQuery = await tx.query.create({ 
       data : { 
         ...rest, 
         insuranceRequest: { connect: { id: insuranceRequestId }},
@@ -55,31 +60,8 @@ export class QueriesService {
     });
 
     if(!createdQuery) throw new BadRequestException("Failed to create query!")
-    const patientHospitalId = createdQuery.insuranceRequest.patient.hospital.id
-    const notifiedTo = createdQuery.insuranceRequest.assignedTo
-    const refNumber = createdQuery.insuranceRequest.refNumber
 
-    // notify to assignee and hospital user
-    const notificationPayload = {
-        userId: uploadedBy,
-        insuranceRequestId,
-        message: `${userName} created ${enhancementId ? 'enhancement query' : 'query'} for claim ${refNumber}`
-    }
-
-    // chat history line + hospital notification, then the assignee's notification
-    await Promise.all([
-        await this.commonService.logInsuranceRequestChange({
-            ...notificationPayload,
-            notifiedTo: patientHospitalId,
-            hospitalId: patientHospitalId
-        }),
-        await this.commonService.logInsuranceRequestNotification({
-            ...notificationPayload,
-            notifiedTo,
-        })
-    ])
-
-    const createdDocuments = await this.prisma.document.createManyAndReturn({
+    const createdDocuments = await tx.document.createManyAndReturn({
       data: documents.map((document) => ({
         ...document,
         uploadedBy,
@@ -91,6 +73,16 @@ export class QueriesService {
     })
 
     if(!createdDocuments.length) throw new BadRequestException("Failed to create documents!")
+    return { createdQuery, createdDocuments }
+    });
+    const refNumber = createdQuery.insuranceRequest.refNumber
+
+    // notify to assignee and hospital user; chat history line, the other side of the claim is notified
+    await this.commonService.notifyClaimEvent({
+        userId: uploadedBy,
+        insuranceRequestId,
+        message: `${userName} created ${enhancementId ? 'enhancement query' : 'query'} for claim ${refNumber}`
+    })
 
     // notify and create comment for hospital and assignee
     const notifyAndHistoryPayload = {
@@ -99,17 +91,9 @@ export class QueriesService {
       message: `${userName} uploaded ${createdDocuments.length} document(s) for ${refNumber}'s ${enhancementId ? 'enhancement query' : 'query'}.`,
     }
 
-    await Promise.all([
-      await this.commonService.logInsuranceRequestChange({
-        ...notifyAndHistoryPayload,
-        notifiedTo,
-        hospitalId: patientHospitalId,
-      }),
-      await this.commonService.logInsuranceRequestNotification({
-        ...notifyAndHistoryPayload,
-        notifiedTo: patientHospitalId
-      })
-    ])
+    await this.commonService.notifyClaimEvent({
+      ...notifyAndHistoryPayload
+    })
 
     return {
       id: createdQuery.id,
@@ -164,7 +148,6 @@ export class QueriesService {
 
     if(!updatedQuery) throw new BadRequestException("Failed to update query!")
     const patientHospitalId = updatedQuery.insuranceRequest.patient.hospital.id
-    const notifiedTo = updatedQuery.insuranceRequest.assignedTo
     const refNumber = updatedQuery.insuranceRequest.refNumber
 
     await this.commonService.logActivity(
@@ -182,20 +165,11 @@ export class QueriesService {
 
     if(data.isResolved){
       const message = `${userName} has marked ${updatedQuery.enhancementId ? 'enhancement query' : 'query'} as resolved for claim ${refNumber}`
-      // chat history line + hospital notification, then the assignee's notification
-      await Promise.all([
-          await this.commonService.logInsuranceRequestChange({
-              ...notifyAndHistoryPayload,
-              notifiedTo: patientHospitalId,
-              hospitalId: patientHospitalId,
-              message
-          }),
-          await this.commonService.logInsuranceRequestNotification({
-              ...notifyAndHistoryPayload,
-              notifiedTo,
-              message
-          })
-      ])
+      // chat history line; the other side of the claim is notified
+      await this.commonService.notifyClaimEvent({
+        ...notifyAndHistoryPayload,
+        message
+      })
     }
 
     if(documents?.length){
@@ -216,19 +190,10 @@ export class QueriesService {
         })
         if(!createdDocuments.length) throw new BadRequestException("Failed to create documents!")
         const message = `${userName} added ${createdDocuments.length} document(s) for ${refNumber}'s ${enhancementId ? 'enhancement query' : 'query'}.`
-        await Promise.all([
-          await this.commonService.logInsuranceRequestChange({
-            ...notifyAndHistoryPayload,
-            notifiedTo,
-            hospitalId: patientHospitalId,
-            message
-          }),
-          await this.commonService.logInsuranceRequestNotification({
-            ...notifyAndHistoryPayload,
-            notifiedTo: patientHospitalId,
-            message
-          })
-        ])
+        await this.commonService.notifyClaimEvent({
+          ...notifyAndHistoryPayload,
+          message
+        })
       }
 
       if(existingDocs?.length){
@@ -254,19 +219,10 @@ export class QueriesService {
         if(!updatedDocuments.length) throw new BadRequestException("Failed to update documents!")
 
         const message = `${userName} modified ${updatedDocuments.length} document(s) for ${refNumber}'s ${enhancementId ? 'enhancement query' : 'query'}.`
-        await Promise.all([
-          await this.commonService.logInsuranceRequestChange({
-            ...notifyAndHistoryPayload,
-            notifiedTo,
-            hospitalId: patientHospitalId,
-            message
-          }),
-          await this.commonService.logInsuranceRequestNotification({
-            ...notifyAndHistoryPayload,
-            notifiedTo: patientHospitalId,
-            message
-          })
-        ])
+        await this.commonService.notifyClaimEvent({
+          ...notifyAndHistoryPayload,
+          message
+        })
       }
     }
 
