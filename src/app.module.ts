@@ -8,6 +8,7 @@ import { PrismaModule } from './prisma/prisma.module';
 import { PatientsModule } from './patients/patients.module';
 import { FileModule } from './file/file.module';
 import { InsuranceRequestsModule } from './insurance-requests/insurance-requests.module';
+import { ClaimBillingModule } from './claim-billing/claim-billing.module';
 import { CommentsModule } from './comments/comments.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { DocumentsModule } from './documents/documents.module';
@@ -29,6 +30,7 @@ import { JwtAuthGuard } from './auth/jwt-auth.guard';
     PatientsModule,
     FileModule,
     InsuranceRequestsModule,
+    ClaimBillingModule,
     CommentsModule,
     DashboardModule,
     DocumentsModule,

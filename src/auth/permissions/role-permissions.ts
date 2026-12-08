@@ -23,6 +23,9 @@ export const RolePermissions: Record<Role, Permission[]> = {
     Permission.CLAIM_UPDATE,
     Permission.CLAIM_ASSIGN,
     Permission.CLAIM_DELETE_DRAFT,
+    // claim billing (Larisha only)
+    Permission.CLAIM_BILLING_READ,
+    Permission.CLAIM_BILLING_UPDATE,
     // files
     Permission.FILE_SINGLE_UPLOAD,
     Permission.FILE_BULK_UPLOAD,
@@ -66,6 +69,9 @@ export const RolePermissions: Record<Role, Permission[]> = {
     Permission.CLAIM_UPDATE,
     Permission.CLAIM_ASSIGN,
     Permission.CLAIM_DELETE_DRAFT,
+    // claim billing (Larisha only)
+    Permission.CLAIM_BILLING_READ,
+    Permission.CLAIM_BILLING_UPDATE,
     Permission.FILE_SINGLE_UPLOAD,
     Permission.FILE_BULK_UPLOAD,
     Permission.COMMENT_CREATE,

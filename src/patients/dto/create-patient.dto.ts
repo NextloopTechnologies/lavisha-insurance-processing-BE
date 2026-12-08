@@ -13,9 +13,11 @@ export class CreatePatientDto{
     @IsNotEmpty()
     name: string;
 
-    @ApiProperty({ example: 35 })
+    // optional: the client's claims data often has no age
+    @ApiPropertyOptional({ example: 35 })
+    @IsOptional()
     @IsInt()
-    age: number;
+    age?: number | null;
 
     @ApiPropertyOptional({ example: 'folder/lab_report.pdf' })
     @IsOptional()
